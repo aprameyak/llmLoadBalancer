@@ -1,26 +1,84 @@
 # llmLoadBalancer
 
-![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white&style=for-the-badge)
-![Node.js](https://img.shields.io/badge/Node.js-339933?logo=node.js&logoColor=white&style=for-the-badge)
-![npm](https://img.shields.io/badge/npm-CB3837?logo=npm&logoColor=white&style=for-the-badge)
-
-## About
-
-**llmLoadBalancer** is a **TypeScript** library published to the GitHub Package Registry that distributes requests across multiple LLM provider APIs — including OpenAI, Claude, Gemini, Groq, Cohere, Mistral, and others — using configurable routing strategies. It provides a single unified interface for multi-provider LLM calls with built-in health monitoring, automatic retries, and dynamic provider management.
+A small TypeScript library for Node.js that sends text prompts to one of several LLM provider APIs and picks the provider with a round-robin, weighted, failover, or custom strategy. It is meant for apps that want one `request()` call in front of multiple API keys.
 
 ## Features
 
-- Four routing strategies: round-robin, failover, weighted, and custom
-- Support for 9+ providers: OpenAI, Claude, Gemini, Cohere, Mistral, Perplexity, Ollama, Together, and Groq
-- Built-in health checks with automatic failover to healthy providers
-- Per-provider and global statistics tracking (request counts, success rates, average latency)
-- Automatic retries with exponential backoff on provider failure
-- Dynamic provider management — add or remove providers at runtime without restarting
-- Auto-configuration mode that detects available API keys from environment variables
-- Extensible via a `BaseProvider` abstract class for custom provider implementations
+- Providers: OpenAI, Claude (Anthropic), Gemini, Cohere, Mistral, Perplexity, Groq, Together, and a local Ollama server
+- Strategies: `round-robin`, `weighted` (random pick by `weight`), `failover` (first provider still marked healthy), and `custom` (your own selection function)
+- Retries with exponential backoff (default 3 attempts, starting at 1000 ms), with the strategy choosing a provider again on each attempt
+- Per-request timeouts (default 30 s) set globally or per provider
+- Per-provider stats: request counts, success and failure counts, average response time, and a health flag
+- `createAutoBalancer()` builds a balancer from whichever `*_API_KEY` environment variables are set
 
-## Technology Stack
+## Installation
 
-- **Language**: TypeScript
-- **Runtime**: Node.js
-- **Distribution**: npm (GitHub Package Registry)
+The package is `@aprameyakannan/llm-load-balancer`. The public npm registry currently has version 1.1.0, which is older than the 1.6.0 source in this repo:
+
+```bash
+npm install @aprameyakannan/llm-load-balancer
+```
+
+To use the current source, install from GitHub. The `prepare` script compiles `src/` to `dist/` with `tsc`:
+
+```bash
+npm install github:aprameyak/llmLoadBalancer
+```
+
+Requires Node.js 16 or later. The only runtime dependency is `axios`.
+
+## Usage
+
+```ts
+import { createLLMBalancer, LoadBalancerError } from '@aprameyakannan/llm-load-balancer';
+
+const llm = createLLMBalancer({
+  strategy: 'weighted',
+  providers: [
+    { name: 'openai', apiKey: process.env.OPENAI_API_KEY!, model: 'gpt-4o-mini', weight: 3 },
+    { name: 'groq', apiKey: process.env.GROQ_API_KEY!, model: 'llama-3.1-8b-instant', weight: 1 },
+  ],
+  maxRetries: 3,
+  retryDelay: 1000,
+  globalTimeout: 20000,
+});
+
+try {
+  const res = await llm.request({ prompt: 'Summarize the CAP theorem in two sentences.', maxTokens: 200 });
+  console.log(res.provider, res.model, res.content);
+} catch (err) {
+  if (err instanceof LoadBalancerError) console.error(err.errors);
+}
+
+console.log(llm.getStats());
+```
+
+Other entry points exported from `src/index.ts`:
+
+- `createAutoBalancer(strategy?, customStrategy?)` reads `OPENAI_API_KEY`, `CLAUDE_API_KEY`, `GEMINI_API_KEY`, `COHERE_API_KEY`, `MISTRAL_API_KEY`, `PERPLEXITY_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, plus `OLLAMA_MODEL` and `OLLAMA_BASE_URL` for Ollama.
+- `singleModelRequest(provider, request, model?)` sends one request to one provider using `<PROVIDER>_API_KEY`.
+- On an `LLMLoadBalancer` instance: `request`, `getStats`, `getHealthyProviders`, `healthCheck`, `addProvider`, `removeProvider`.
+- The provider and strategy classes (`BaseProvider`, `OpenAIProvider`, `RoundRobinStrategy`, and so on) and the `createProvider` / `createStrategy` factories.
+
+## How it works
+
+- `src/load-balancer.ts`: `LLMLoadBalancer` asks the strategy for a provider, races the provider call against a timeout, updates stats, and retries on failure. If every attempt fails it throws a `LoadBalancerError` holding each `LLMError`.
+- `src/strategies.ts`: the four strategy classes and `createStrategy`.
+- `src/providers.ts`: one class per provider. Each one posts a single user prompt to that provider's HTTP API with `axios` and maps the reply to a common `LLMResponse` (`content`, `usage`, `model`, `provider`, `finishReason`).
+- `src/types.ts`: request, response, config, and error types.
+
+## Limitations
+
+- There are no automated tests. The repo has `build` and `lint` scripts only.
+- Requests are a single text prompt. There is no multi-turn message history, system prompt field, or tool calling, and streaming is not implemented (`stream` is accepted but providers are always called non-streaming).
+- A provider is marked unhealthy when its lifetime success rate drops to 50% or below. Only the `failover` strategy reads this flag. `round-robin` and `weighted` keep sending traffic to unhealthy providers.
+- The default model names used by `createAutoBalancer` and `singleModelRequest` (for example `gpt-3.5-turbo`, `claude-3-haiku`, `gemini-pro`) are dated and some are no longer valid IDs. Pass model names explicitly.
+- `healthCheck()` sends a real one-token request to every provider, which counts against your usage.
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Before opening a PR, run `npm run lint` and `npm run build`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
