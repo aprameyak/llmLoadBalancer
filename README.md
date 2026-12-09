@@ -4,7 +4,7 @@ A small TypeScript library for Node.js that sends text prompts to one of several
 
 ## Features
 
-- Providers: OpenAI, Claude (Anthropic), Gemini, Cohere, Mistral, Perplexity, Groq, Together, and a local Ollama server
+- Providers: OpenAI, Claude (Anthropic), Gemini, Cohere, Mistral, Perplexity, Groq, Together, a local Ollama server, and any OpenAI-compatible server such as vLLM (`type: 'vllm'` or `'openai-compatible'` with a `baseUrl`; the key is optional). Use `type` to run several providers of the same kind under different `name`s, for example one entry per GPU server
 - Strategies: `round-robin`, `weighted` (random pick by `weight`), `failover` (first provider still marked healthy), `token-aware` (the provider with the most per-minute token and request room left), `latency` (lowest recent response time, after a short warm-up and with a little random exploration), and `custom` (your own selection function)
 - Health-aware routing: providers whose recent results are mostly failures are skipped by every strategy (set `healthAware: false` to turn this off), tried again after `healthCooldownMs` (default 30 s), and judged on the last `healthWindow` results (default 20). A retry within one request prefers a provider that has not failed yet
 - Rate limits: give a provider `tokensPerMinute` and `requestsPerMinute` and it is skipped while the request would not fit. Token use is estimated from the prompt length and `maxTokens` (or 256) and replaced with the provider's reported usage once the call ends. If every provider is at its limit the request fails right away with a `LoadBalancerError` whose `retryAfterMs` says when to try again. `getUsage()` shows the current minute's use
@@ -58,7 +58,7 @@ console.log(llm.getStats());
 
 Other entry points exported from `src/index.ts`:
 
-- `createAutoBalancer(strategy?, customStrategy?)` reads `OPENAI_API_KEY`, `CLAUDE_API_KEY`, `GEMINI_API_KEY`, `COHERE_API_KEY`, `MISTRAL_API_KEY`, `PERPLEXITY_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, plus `OLLAMA_MODEL` and `OLLAMA_BASE_URL` for Ollama.
+- `createAutoBalancer(strategy?, customStrategy?)` reads `VLLM_BASE_URL` with `VLLM_MODEL` (and optionally `VLLM_API_KEY`), `OPENAI_API_KEY`, `CLAUDE_API_KEY`, `GEMINI_API_KEY`, `COHERE_API_KEY`, `MISTRAL_API_KEY`, `PERPLEXITY_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY`, plus `OLLAMA_MODEL` and `OLLAMA_BASE_URL` for Ollama.
 - `singleModelRequest(provider, request, model?)` sends one request to one provider using `<PROVIDER>_API_KEY`.
 - On an `LLMLoadBalancer` instance: `request`, `getStats`, `getHealthyProviders`, `healthCheck`, `addProvider`, `removeProvider`.
 - The provider and strategy classes (`BaseProvider`, `OpenAIProvider`, `RoundRobinStrategy`, and so on) and the `createProvider` / `createStrategy` factories.
