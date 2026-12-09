@@ -39,7 +39,7 @@ export function createLLMBalancer(config: LoadBalancerConfig): LLMLoadBalancer {
 }
 
 export function createAutoBalancer(
-  strategy: 'round-robin' | 'failover' | 'weighted' | 'custom' = 'round-robin',
+  strategy: 'round-robin' | 'failover' | 'weighted' | 'latency' | 'custom' = 'round-robin',
   customStrategy?: (providers: ProviderConfig[]) => ProviderConfig
 ): LLMLoadBalancer {
   const providers: ProviderConfig[] = [];
@@ -126,6 +126,7 @@ export {
   RoundRobinStrategy,
   FailoverStrategy,
   WeightedStrategy,
+  LatencyStrategy,
   CustomStrategy,
   createStrategy,
 } from './strategies';

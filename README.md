@@ -5,7 +5,8 @@ A small TypeScript library for Node.js that sends text prompts to one of several
 ## Features
 
 - Providers: OpenAI, Claude (Anthropic), Gemini, Cohere, Mistral, Perplexity, Groq, Together, and a local Ollama server
-- Strategies: `round-robin`, `weighted` (random pick by `weight`), `failover` (first provider still marked healthy), and `custom` (your own selection function)
+- Strategies: `round-robin`, `weighted` (random pick by `weight`), `failover` (first provider still marked healthy), `latency` (lowest recent response time, after a short warm-up and with a little random exploration), and `custom` (your own selection function)
+- Health-aware routing: providers whose recent results are mostly failures are skipped by every strategy (set `healthAware: false` to turn this off), tried again after `healthCooldownMs` (default 30 s), and judged on the last `healthWindow` results (default 20). A retry within one request prefers a provider that has not failed yet
 - Retries with exponential backoff (default 3 attempts, starting at 1000 ms), with the strategy choosing a provider again on each attempt
 - Per-request timeouts (default 30 s) set globally or per provider
 - Per-provider stats: request counts, success and failure counts, average response time, and a health flag
@@ -70,7 +71,7 @@ Other entry points exported from `src/index.ts`:
 ## Limitations
 
 - Requests are a single text prompt. There is no multi-turn message history, system prompt field, or tool calling, and streaming is not implemented (`stream` is accepted but providers are always called non-streaming).
-- A provider is marked unhealthy when its lifetime success rate drops to 50% or below. Only the `failover` strategy reads this flag. `round-robin` and `weighted` keep sending traffic to unhealthy providers.
+- A provider is marked unhealthy when 50% or fewer of its last `healthWindow` results succeeded. If every provider is unhealthy, all of them are used.
 - The default model names used by `createAutoBalancer` and `singleModelRequest` (for example `gpt-3.5-turbo`, `claude-3-haiku`, `gemini-pro`) are dated and some are no longer valid IDs. Pass model names explicitly.
 - `healthCheck()` sends a real one-token request to every provider, which counts against your usage.
 

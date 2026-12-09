@@ -41,12 +41,16 @@ export interface ProviderConfig {
 }
 
 export interface LoadBalancerConfig {
-  strategy: 'round-robin' | 'failover' | 'weighted' | 'custom';
+  strategy: 'round-robin' | 'failover' | 'weighted' | 'latency' | 'custom';
   providers: ProviderConfig[];
   customStrategy?: (providers: ProviderConfig[]) => ProviderConfig;
   globalTimeout?: number;
   maxRetries?: number;
   retryDelay?: number;
+  healthAware?: boolean;
+  healthWindow?: number;
+  healthCooldownMs?: number;
+  latencyExploration?: number;
 }
 
 export interface ProviderStats {
@@ -54,7 +58,9 @@ export interface ProviderStats {
   successfulRequests: number;
   failedRequests: number;
   averageResponseTime: number;
+  ewmaLatency?: number;
   lastRequestTime?: Date;
+  lastFailureTime?: Date;
   isHealthy: boolean;
 }
 
