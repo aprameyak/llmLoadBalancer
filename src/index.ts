@@ -71,6 +71,15 @@ export function createAutoBalancer(
     });
   }
 
+  if (process.env.VLLM_BASE_URL && process.env.VLLM_MODEL) {
+    providers.push({
+      name: 'vllm',
+      apiKey: process.env.VLLM_API_KEY || '',
+      model: process.env.VLLM_MODEL,
+      baseUrl: process.env.VLLM_BASE_URL,
+    });
+  }
+
   if (providers.length === 0) {
     throw new Error('No provider API keys found in environment variables');
   }
@@ -118,6 +127,7 @@ export {
   TogetherProvider,
   GroqProvider,
   MockProvider,
+  OpenAICompatibleProvider,
   createProvider,
 } from './providers';
 

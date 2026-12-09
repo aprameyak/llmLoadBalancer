@@ -371,6 +371,59 @@ export class GroqProvider extends BaseProvider {
   }
 }
 
+export class OpenAICompatibleProvider extends BaseProvider {
+  private url(): string {
+    if (!this.config.baseUrl) {
+      throw new LLMError('baseUrl is required for OpenAI-compatible providers', this.config.name);
+    }
+    const base = this.config.baseUrl.replace(/\/+$/, '');
+    return /\/v1$/.test(base) ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+  }
+
+  async makeRequest(request: LLMRequest): Promise<LLMResponse> {
+    const url = this.url();
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.config.apiKey) headers.Authorization = `Bearer ${this.config.apiKey}`;
+      const response: AxiosResponse = await this.client.post(
+        url,
+        {
+          model: this.config.model,
+          messages: [{ role: 'user', content: request.prompt }],
+          max_tokens: request.maxTokens,
+          temperature: request.temperature,
+          top_p: request.topP,
+          stream: false,
+        },
+        { headers }
+      );
+
+      const choice = response.data?.choices?.[0];
+      const content = choice?.message?.content;
+      if (typeof content !== 'string') {
+        throw new LLMError('Unexpected response from the server', this.config.name);
+      }
+      const usage = response.data.usage;
+      const promptTokens = usage?.prompt_tokens ?? Math.ceil(request.prompt.length / 4);
+      const completionTokens = usage?.completion_tokens ?? Math.ceil(content.length / 4);
+      return {
+        content,
+        usage: {
+          promptTokens,
+          completionTokens,
+          totalTokens: usage?.total_tokens ?? promptTokens + completionTokens,
+        },
+        model: this.config.model,
+        provider: this.config.name,
+        finishReason: choice.finish_reason,
+      };
+    } catch (error) {
+      if (error instanceof LLMError) throw error;
+      this.handleError(error);
+    }
+  }
+}
+
 export class MockProvider extends BaseProvider {
   private calls = 0;
 
@@ -407,6 +460,8 @@ const providerMap: Record<string, new (config: ProviderConfig) => BaseProvider> 
   together: TogetherProvider,
   groq: GroqProvider,
   mock: MockProvider,
+  'openai-compatible': OpenAICompatibleProvider,
+  vllm: OpenAICompatibleProvider,
 };
 
 export function createProvider(config: ProviderConfig): BaseProvider {
