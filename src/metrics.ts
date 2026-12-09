@@ -22,6 +22,7 @@ export class Metrics {
   private providers = new Map<string, ProviderMetrics>();
   private requests = { success: 0, failure: 0 };
   private rateLimited = { provider: 0, tenant: 0 };
+  private cache = { exact: 0, semantic: 0, coalesced: 0, miss: 0 };
 
   private provider(name: string): ProviderMetrics {
     let entry = this.providers.get(name);
@@ -74,6 +75,12 @@ export class Metrics {
       case 'rate.limited':
         this.rateLimited[event.scope]++;
         break;
+      case 'cache.hit':
+        this.cache[event.kind]++;
+        break;
+      case 'cache.miss':
+        this.cache.miss++;
+        break;
       default:
         break;
     }
@@ -119,6 +126,11 @@ export class Metrics {
     header('llmlb_rate_limited_total', 'Requests stopped by a rate limit.', 'counter');
     lines.push(`llmlb_rate_limited_total{scope="provider"} ${this.rateLimited.provider}`);
     lines.push(`llmlb_rate_limited_total{scope="tenant"} ${this.rateLimited.tenant}`);
+    header('llmlb_cache_total', 'Cache lookups by result.', 'counter');
+    lines.push(`llmlb_cache_total{result="exact_hit"} ${this.cache.exact}`);
+    lines.push(`llmlb_cache_total{result="semantic_hit"} ${this.cache.semantic}`);
+    lines.push(`llmlb_cache_total{result="coalesced"} ${this.cache.coalesced}`);
+    lines.push(`llmlb_cache_total{result="miss"} ${this.cache.miss}`);
     return lines.join('\n') + '\n';
   }
 }

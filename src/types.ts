@@ -5,6 +5,7 @@ export interface LLMRequest {
   topP?: number;
   stream?: boolean;
   tenantId?: string;
+  bypassCache?: boolean;
 }
 
 export interface LLMResponse {
@@ -17,8 +18,10 @@ export interface LLMResponse {
   model: string;
   provider: string;
   finishReason?: string;
+  cached?: boolean;
 }
 
+import type { CacheOptions } from './cache';
 import type { EventListener } from './events';
 
 export interface MockOptions {
@@ -53,6 +56,7 @@ export interface LoadBalancerConfig {
   maxRetries?: number;
   retryDelay?: number;
   onEvent?: EventListener;
+  cache?: CacheOptions;
   healthAware?: boolean;
   healthWindow?: number;
   healthCooldownMs?: number;

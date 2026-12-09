@@ -21,6 +21,7 @@ import { BalancerEvent } from './events';
 import { Metrics } from './metrics';
 import { RateLimitError } from './limits';
 import { randomUUID } from 'crypto';
+import { ResponseCache, validEmbedding } from './cache';
 
 const DEFAULT_HEALTH_WINDOW = 20;
 const DEFAULT_COOLDOWN_MS = 30000;
@@ -34,12 +35,16 @@ export class LLMLoadBalancer {
   private limiter = new ProviderLimiter();
   private tenantLimiter?: TenantLimiter;
   private metrics = new Metrics();
+  private cache?: ResponseCache;
   private config: LoadBalancerConfig;
 
   constructor(config: LoadBalancerConfig) {
     this.config = config;
     if (config.tenantLimits) {
       this.tenantLimiter = new TenantLimiter(config.tenantLimits);
+    }
+    if (config.cache) {
+      this.cache = new ResponseCache(config.cache);
     }
     this.initializeProviders();
     this.strategy = this.buildStrategy();
@@ -134,6 +139,62 @@ export class LLMLoadBalancer {
   }
 
   async request(request: LLMRequest): Promise<LLMResponse> {
+    const cache = this.cache;
+    if (!cache || request.bypassCache) {
+      return this.execute(request);
+    }
+
+    const key = cache.key(request);
+    const exact = cache.get(key);
+    if (exact) {
+      this.emit({ type: 'cache.hit', kind: 'exact' });
+      return { ...exact, cached: true };
+    }
+
+    const pending = cache.joinInflight(key);
+    if (pending) {
+      this.emit({ type: 'cache.hit', kind: 'coalesced' });
+      return { ...(await pending), cached: true };
+    }
+
+    let embedding: number[] | undefined;
+    if (cache.semantic) {
+      embedding = await this.embed(cache.semantic.embed, request.prompt);
+      if (embedding) {
+        const similar = cache.findSimilar(request, embedding);
+        if (similar) {
+          this.emit({ type: 'cache.hit', kind: 'semantic' });
+          return { ...similar, cached: true };
+        }
+      }
+    }
+
+    this.emit({ type: 'cache.miss' });
+    const promise = this.execute(request).then((response) => {
+      cache.set(request, key, response, embedding);
+      return response;
+    });
+    cache.trackInflight(key, promise);
+    return promise;
+  }
+
+  private async embed(
+    embed: (text: string) => Promise<number[]>,
+    text: string
+  ): Promise<number[] | undefined> {
+    try {
+      const vector = await embed(text);
+      return validEmbedding(vector) ? vector : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  public clearCache(): void {
+    this.cache?.clear();
+  }
+
+  private async execute(request: LLMRequest): Promise<LLMResponse> {
     const errors: LLMError[] = [];
     const maxRetries = this.config.maxRetries || 3;
     const retryDelay = this.config.retryDelay || 1000;
