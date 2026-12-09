@@ -58,7 +58,7 @@ describe('health-aware routing', () => {
       strategy: 'round-robin',
       maxRetries: 2,
       retryDelay: 1,
-      healthCooldownMs: 40,
+      healthCooldownMs: 250,
       providers: [mock('a', { failFirst: 1, onCall: track('a') }), mock('b', { onCall: track('b') })],
     });
     await llm.request({ prompt: 'x' });
@@ -66,7 +66,7 @@ describe('health-aware routing', () => {
     const before = calls.a;
     await llm.request({ prompt: 'x' });
     assert.equal(calls.a, before);
-    await sleep(60);
+    await sleep(300);
     for (let i = 0; i < 6; i++) await llm.request({ prompt: 'x' });
     assert.ok(calls.a > before);
     assert.equal(llm.getStats().a.isHealthy, true);
