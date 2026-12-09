@@ -19,6 +19,8 @@ export interface LLMResponse {
   finishReason?: string;
 }
 
+import type { EventListener } from './events';
+
 export interface MockOptions {
   latencyMs?: number;
   failFirst?: number;
@@ -50,6 +52,7 @@ export interface LoadBalancerConfig {
   globalTimeout?: number;
   maxRetries?: number;
   retryDelay?: number;
+  onEvent?: EventListener;
   healthAware?: boolean;
   healthWindow?: number;
   healthCooldownMs?: number;

@@ -63,6 +63,24 @@ Other entry points exported from `src/index.ts`:
 - On an `LLMLoadBalancer` instance: `request`, `getStats`, `getHealthyProviders`, `healthCheck`, `addProvider`, `removeProvider`.
 - The provider and strategy classes (`BaseProvider`, `OpenAIProvider`, `RoundRobinStrategy`, and so on) and the `createProvider` / `createStrategy` factories.
 
+## Events, tracing and metrics
+
+Pass `onEvent` to see what the balancer does. Each request has an id, and events cover the request, every attempt, health changes and rate limits (`request.start`, `attempt.start`, `attempt.success`, `attempt.failure`, `request.success`, `request.failure`, `provider.health`, `rate.limited`). A listener that throws is ignored, so it can never break a request.
+
+```ts
+const llm = createLLMBalancer({
+  strategy: 'latency',
+  providers,
+  onEvent: (event) => {
+    if (event.type === 'attempt.failure') console.warn(event.provider, event.message);
+  },
+});
+```
+
+The events carry enough to build OpenTelemetry spans without a dependency in this package: start a span on `request.start`, add a child on each `attempt.start`, and end them on `attempt.success`, `attempt.failure`, `request.success` or `request.failure`, using `requestId` to match them.
+
+`llm.getMetrics()` returns Prometheus text (`llmlb_attempts_total`, `llmlb_response_time_ms`, `llmlb_tokens_total`, `llmlb_provider_healthy`, `llmlb_tokens_last_minute`, `llmlb_requests_total`, `llmlb_rate_limited_total`). Serve it from any HTTP endpoint you already have. Counters live in memory and reset when the process restarts.
+
 ## How it works
 
 - `src/load-balancer.ts`: `LLMLoadBalancer` asks the strategy for a provider, races the provider call against a timeout, updates stats, and retries on failure. If every attempt fails it throws a `LoadBalancerError` holding each `LLMError`.

@@ -143,3 +143,5 @@ export {
 } from './strategies';
 
 export { RateLimitError, estimateTokens } from './limits';
+export { BalancerEvent, EventListener } from './events';
+export { escapeLabel } from './metrics';
