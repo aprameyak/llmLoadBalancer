@@ -3,6 +3,7 @@ import {
   LLMRequest,
   LLMResponse,
   ProviderConfig,
+  ProviderStats,
   LoadBalancerStats,
   LLMError,
   LoadBalancerError,
@@ -10,48 +11,80 @@ import {
 import { BaseProvider, createProvider } from './providers';
 import { LoadBalancingStrategy, createStrategy } from './strategies';
 
+const DEFAULT_HEALTH_WINDOW = 20;
+const DEFAULT_COOLDOWN_MS = 30000;
+const EWMA_ALPHA = 0.3;
+
 export class LLMLoadBalancer {
   private providers: Map<string, BaseProvider> = new Map();
   private strategy: LoadBalancingStrategy;
   private stats: LoadBalancerStats = {};
+  private history: Map<string, boolean[]> = new Map();
   private config: LoadBalancerConfig;
 
   constructor(config: LoadBalancerConfig) {
     this.config = config;
     this.initializeProviders();
-    this.strategy = createStrategy(
-      config.strategy,
-      config.providers,
-      config.customStrategy
+    this.strategy = this.buildStrategy();
+  }
+
+  private buildStrategy(): LoadBalancingStrategy {
+    return createStrategy(
+      this.config.strategy,
+      this.config.providers,
+      this.config.customStrategy,
+      { latencyExploration: this.config.latencyExploration }
     );
   }
 
   private initializeProviders() {
     for (const providerConfig of this.config.providers) {
-      const provider = createProvider(providerConfig);
-      this.providers.set(providerConfig.name, provider);
-
-      this.stats[providerConfig.name] = {
-        totalRequests: 0,
-        successfulRequests: 0,
-        failedRequests: 0,
-        averageResponseTime: 0,
-        isHealthy: true,
-      };
+      this.registerProvider(providerConfig);
     }
+  }
+
+  private registerProvider(providerConfig: ProviderConfig) {
+    this.providers.set(providerConfig.name, createProvider(providerConfig));
+    this.stats[providerConfig.name] = {
+      totalRequests: 0,
+      successfulRequests: 0,
+      failedRequests: 0,
+      averageResponseTime: 0,
+      isHealthy: true,
+    };
+    this.history.set(providerConfig.name, []);
+  }
+
+  private candidates(tried: Set<string>): ProviderConfig[] {
+    let pool = this.config.providers;
+    if (this.config.healthAware !== false) {
+      const now = Date.now();
+      const cooldown = this.config.healthCooldownMs ?? DEFAULT_COOLDOWN_MS;
+      const eligible = pool.filter((provider) => {
+        const stats = this.stats[provider.name];
+        if (!stats || stats.isHealthy) return true;
+        const failedAt = stats.lastFailureTime?.getTime() ?? 0;
+        return now - failedAt >= cooldown;
+      });
+      if (eligible.length > 0) pool = eligible;
+    }
+    const untried = pool.filter((provider) => !tried.has(provider.name));
+    return untried.length > 0 ? untried : pool;
   }
 
   async request(request: LLMRequest): Promise<LLMResponse> {
     const errors: LLMError[] = [];
     const maxRetries = this.config.maxRetries || 3;
     const retryDelay = this.config.retryDelay || 1000;
+    const tried = new Set<string>();
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       try {
         const selectedProvider = this.strategy.selectProvider(
-          this.config.providers,
+          this.candidates(tried),
           this.stats
         );
+        tried.add(selectedProvider.name);
 
         const provider = this.providers.get(selectedProvider.name);
         if (!provider) {
@@ -95,15 +128,20 @@ export class LLMLoadBalancer {
     config: ProviderConfig
   ): Promise<LLMResponse> {
     const timeout = config.timeout || this.config.globalTimeout || 30000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
-    return Promise.race([
-      provider.makeRequest(request),
-      new Promise<never>((_, reject) => {
-        setTimeout(() => {
-          reject(new LLMError(`Request timeout after ${timeout}ms`, config.name));
-        }, timeout);
-      }),
-    ]);
+    try {
+      return await Promise.race([
+        provider.makeRequest(request),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new LLMError(`Request timeout after ${timeout}ms`, config.name));
+          }, timeout);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private updateStats(providerName: string, success: boolean, responseTime: number) {
@@ -118,11 +156,22 @@ export class LLMLoadBalancer {
       const totalSuccessful = stats.successfulRequests;
       stats.averageResponseTime =
         (stats.averageResponseTime * (totalSuccessful - 1) + responseTime) / totalSuccessful;
+      stats.ewmaLatency =
+        stats.ewmaLatency === undefined
+          ? responseTime
+          : EWMA_ALPHA * responseTime + (1 - EWMA_ALPHA) * stats.ewmaLatency;
     } else {
       stats.failedRequests++;
+      stats.lastFailureTime = new Date();
     }
 
-    const recentSuccessRate = stats.successfulRequests / stats.totalRequests;
+    const window = this.history.get(providerName) ?? [];
+    window.push(success);
+    const size = this.config.healthWindow ?? DEFAULT_HEALTH_WINDOW;
+    while (window.length > size) window.shift();
+    this.history.set(providerName, window);
+
+    const recentSuccessRate = window.filter(Boolean).length / window.length;
     stats.isHealthy = recentSuccessRate > 0.5;
   }
 
@@ -131,7 +180,11 @@ export class LLMLoadBalancer {
   }
 
   public getStats(): LoadBalancerStats {
-    return { ...this.stats };
+    const copy: LoadBalancerStats = {};
+    for (const [name, stats] of Object.entries(this.stats)) {
+      copy[name] = { ...stats } as ProviderStats;
+    }
+    return copy;
   }
 
   public getHealthyProviders(): ProviderConfig[] {
@@ -159,9 +212,11 @@ export class LLMLoadBalancer {
 
         healthStatus[providerConfig.name] = true;
         this.stats[providerConfig.name].isHealthy = true;
+        this.history.set(providerConfig.name, []);
       } catch (error) {
         healthStatus[providerConfig.name] = false;
         this.stats[providerConfig.name].isHealthy = false;
+        this.stats[providerConfig.name].lastFailureTime = new Date();
       }
     });
 
@@ -170,36 +225,18 @@ export class LLMLoadBalancer {
   }
 
   public addProvider(config: ProviderConfig): void {
-    const provider = createProvider(config);
-    this.providers.set(config.name, provider);
+    this.registerProvider(config);
     this.config.providers.push(config);
-
-    this.stats[config.name] = {
-      totalRequests: 0,
-      successfulRequests: 0,
-      failedRequests: 0,
-      averageResponseTime: 0,
-      isHealthy: true,
-    };
-
-    this.strategy = createStrategy(
-      this.config.strategy,
-      this.config.providers,
-      this.config.customStrategy
-    );
+    this.strategy = this.buildStrategy();
   }
 
   public removeProvider(providerName: string): void {
     this.providers.delete(providerName);
+    this.history.delete(providerName);
     this.config.providers = this.config.providers.filter(
       (p) => p.name !== providerName
     );
     delete this.stats[providerName];
-
-    this.strategy = createStrategy(
-      this.config.strategy,
-      this.config.providers,
-      this.config.customStrategy
-    );
+    this.strategy = this.buildStrategy();
   }
 }
