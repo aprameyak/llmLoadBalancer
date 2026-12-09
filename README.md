@@ -69,11 +69,14 @@ Other entry points exported from `src/index.ts`:
 
 ## Limitations
 
-- There are no automated tests. The repo has `build` and `lint` scripts only.
 - Requests are a single text prompt. There is no multi-turn message history, system prompt field, or tool calling, and streaming is not implemented (`stream` is accepted but providers are always called non-streaming).
 - A provider is marked unhealthy when its lifetime success rate drops to 50% or below. Only the `failover` strategy reads this flag. `round-robin` and `weighted` keep sending traffic to unhealthy providers.
 - The default model names used by `createAutoBalancer` and `singleModelRequest` (for example `gpt-3.5-turbo`, `claude-3-haiku`, `gemini-pro`) are dated and some are no longer valid IDs. Pass model names explicitly.
 - `healthCheck()` sends a real one-token request to every provider, which counts against your usage.
+
+## Testing
+
+`npm test` compiles the tests and runs them with Node's built-in test runner. They use a `mock` provider (`type: 'mock'`) that can add latency, fail on demand and report token usage, so no API keys or network are needed.
 
 ## Contributing
 

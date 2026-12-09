@@ -37,3 +37,6 @@ coverage/
 
 # Environment files
 .env* 
+.test-build/
+tests/
+tsconfig.test.json
