@@ -1,7 +1,15 @@
 import { ProviderConfig, ProviderStats } from './types';
 
+export interface SelectionContext {
+  headroom: { [providerName: string]: number };
+}
+
 export interface LoadBalancingStrategy {
-  selectProvider(providers: ProviderConfig[], stats: { [key: string]: ProviderStats }): ProviderConfig;
+  selectProvider(
+    providers: ProviderConfig[],
+    stats: { [key: string]: ProviderStats },
+    context?: SelectionContext
+  ): ProviderConfig;
 }
 
 export class RoundRobinStrategy implements LoadBalancingStrategy {
@@ -102,6 +110,28 @@ function latencyOf(stats?: ProviderStats): number {
   return stats?.ewmaLatency ?? stats?.averageResponseTime ?? Number.POSITIVE_INFINITY;
 }
 
+export class TokenAwareStrategy implements LoadBalancingStrategy {
+  private tieBreaker = 0;
+
+  selectProvider(
+    providers: ProviderConfig[],
+    _stats: { [key: string]: ProviderStats },
+    context?: SelectionContext
+  ): ProviderConfig {
+    if (providers.length === 0) {
+      throw new Error('No providers available');
+    }
+
+    const score = (provider: ProviderConfig) =>
+      (context?.headroom[provider.name] ?? 1) * Math.max(provider.weight ?? 1, 0);
+    const best = Math.max(...providers.map(score));
+    const leaders = providers.filter((provider) => score(provider) >= best - 1e-9);
+    const provider = leaders[this.tieBreaker % leaders.length];
+    this.tieBreaker++;
+    return provider;
+  }
+}
+
 export class CustomStrategy implements LoadBalancingStrategy {
   constructor(private strategyFunction: (providers: ProviderConfig[]) => ProviderConfig) { }
 
@@ -125,6 +155,7 @@ const strategyMap: Record<
   'round-robin': () => new RoundRobinStrategy(),
   'failover': () => new FailoverStrategy(),
   'weighted': () => new WeightedStrategy(),
+  'token-aware': () => new TokenAwareStrategy(),
   'latency': (_providers, _custom, options) => new LatencyStrategy(options?.latencyExploration),
   'custom': (providers, customStrategy) => {
     if (!customStrategy) {

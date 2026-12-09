@@ -5,8 +5,10 @@ A small TypeScript library for Node.js that sends text prompts to one of several
 ## Features
 
 - Providers: OpenAI, Claude (Anthropic), Gemini, Cohere, Mistral, Perplexity, Groq, Together, and a local Ollama server
-- Strategies: `round-robin`, `weighted` (random pick by `weight`), `failover` (first provider still marked healthy), `latency` (lowest recent response time, after a short warm-up and with a little random exploration), and `custom` (your own selection function)
+- Strategies: `round-robin`, `weighted` (random pick by `weight`), `failover` (first provider still marked healthy), `token-aware` (the provider with the most per-minute token and request room left), `latency` (lowest recent response time, after a short warm-up and with a little random exploration), and `custom` (your own selection function)
 - Health-aware routing: providers whose recent results are mostly failures are skipped by every strategy (set `healthAware: false` to turn this off), tried again after `healthCooldownMs` (default 30 s), and judged on the last `healthWindow` results (default 20). A retry within one request prefers a provider that has not failed yet
+- Rate limits: give a provider `tokensPerMinute` and `requestsPerMinute` and it is skipped while the request would not fit. Token use is estimated from the prompt length and `maxTokens` (or 256) and replaced with the provider's reported usage once the call ends. If every provider is at its limit the request fails right away with a `LoadBalancerError` whose `retryAfterMs` says when to try again. `getUsage()` shows the current minute's use
+- Per-tenant limits: set `tenantLimits` and pass `tenantId` on each request. A tenant over its limit gets a `RateLimitError` (with `retryAfterMs`) before any provider is called. Limits are kept in memory in one process, so they are not shared between servers
 - Retries with exponential backoff (default 3 attempts, starting at 1000 ms), with the strategy choosing a provider again on each attempt
 - Per-request timeouts (default 30 s) set globally or per provider
 - Per-provider stats: request counts, success and failure counts, average response time, and a health flag

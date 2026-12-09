@@ -9,6 +9,13 @@ import {
   LoadBalancerError,
 } from './types';
 import { BaseProvider, createProvider } from './providers';
+import {
+  ProviderLimiter,
+  Reservation,
+  TenantLimiter,
+  estimateTokens,
+  settle,
+} from './limits';
 import { LoadBalancingStrategy, createStrategy } from './strategies';
 
 const DEFAULT_HEALTH_WINDOW = 20;
@@ -20,10 +27,15 @@ export class LLMLoadBalancer {
   private strategy: LoadBalancingStrategy;
   private stats: LoadBalancerStats = {};
   private history: Map<string, boolean[]> = new Map();
+  private limiter = new ProviderLimiter();
+  private tenantLimiter?: TenantLimiter;
   private config: LoadBalancerConfig;
 
   constructor(config: LoadBalancerConfig) {
     this.config = config;
+    if (config.tenantLimits) {
+      this.tenantLimiter = new TenantLimiter(config.tenantLimits);
+    }
     this.initializeProviders();
     this.strategy = this.buildStrategy();
   }
@@ -55,7 +67,14 @@ export class LLMLoadBalancer {
     this.history.set(providerConfig.name, []);
   }
 
-  private candidates(tried: Set<string>): ProviderConfig[] {
+  private limitsOf(provider: ProviderConfig) {
+    return {
+      tokensPerMinute: provider.tokensPerMinute,
+      requestsPerMinute: provider.requestsPerMinute,
+    };
+  }
+
+  private candidates(tried: Set<string>, estimate: number): ProviderConfig[] {
     let pool = this.config.providers;
     if (this.config.healthAware !== false) {
       const now = Date.now();
@@ -68,8 +87,34 @@ export class LLMLoadBalancer {
       });
       if (eligible.length > 0) pool = eligible;
     }
-    const untried = pool.filter((provider) => !tried.has(provider.name));
-    return untried.length > 0 ? untried : pool;
+    const now = Date.now();
+    const within = pool.filter(
+      (provider) => this.limiter.check(provider.name, this.limitsOf(provider), estimate, now).allowed
+    );
+    if (within.length === 0 && pool.length > 0) {
+      const waits = pool.map((provider) => this.limiter.retryAfter(provider.name, now));
+      throw new LoadBalancerError(
+        'Every provider is at its rate limit',
+        [],
+        Math.min(...waits)
+      );
+    }
+    const untried = within.filter((provider) => !tried.has(provider.name));
+    return untried.length > 0 ? untried : within;
+  }
+
+  private headroomFor(candidates: ProviderConfig[], estimate: number) {
+    const now = Date.now();
+    const headroom: { [name: string]: number } = {};
+    for (const provider of candidates) {
+      headroom[provider.name] = this.limiter.check(
+        provider.name,
+        this.limitsOf(provider),
+        estimate,
+        now
+      ).fraction;
+    }
+    return { headroom };
   }
 
   async request(request: LLMRequest): Promise<LLMResponse> {
@@ -77,14 +122,24 @@ export class LLMLoadBalancer {
     const maxRetries = this.config.maxRetries || 3;
     const retryDelay = this.config.retryDelay || 1000;
     const tried = new Set<string>();
+    const estimate = estimateTokens(request);
+    const tenantReservation = this.tenantLimiter?.admit(
+      request.tenantId ?? 'anonymous',
+      estimate,
+      Date.now()
+    );
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
+      let reservation: Reservation | undefined;
       try {
+        const candidates = this.candidates(tried, estimate);
         const selectedProvider = this.strategy.selectProvider(
-          this.candidates(tried),
-          this.stats
+          candidates,
+          this.stats,
+          this.headroomFor(candidates, estimate)
         );
         tried.add(selectedProvider.name);
+        reservation = this.limiter.reserve(selectedProvider.name, estimate, Date.now());
 
         const provider = this.providers.get(selectedProvider.name);
         if (!provider) {
@@ -96,9 +151,17 @@ export class LLMLoadBalancer {
         const endTime = Date.now();
 
         this.updateStats(selectedProvider.name, true, endTime - startTime);
+        const used = response.usage?.totalTokens ?? estimate;
+        settle(reservation, used);
+        if (tenantReservation) settle(tenantReservation, used);
 
         return response;
       } catch (error) {
+        if (reservation) settle(reservation, 0);
+        if (error instanceof LoadBalancerError) {
+          if (tenantReservation) settle(tenantReservation, 0);
+          throw error;
+        }
         const llmError = error instanceof LLMError ? error : new LLMError(
           error instanceof Error ? error.message : 'Unknown error',
           'unknown'
@@ -116,6 +179,7 @@ export class LLMLoadBalancer {
       }
     }
 
+    if (tenantReservation) settle(tenantReservation, 0);
     throw new LoadBalancerError(
       `All providers failed after ${maxRetries} attempts`,
       errors
@@ -187,6 +251,28 @@ export class LLMLoadBalancer {
     return copy;
   }
 
+  public getUsage(): {
+    [providerName: string]: {
+      tokensLastMinute: number;
+      requestsLastMinute: number;
+      tokensPerMinute?: number;
+      requestsPerMinute?: number;
+    };
+  } {
+    const now = Date.now();
+    const usage: ReturnType<LLMLoadBalancer['getUsage']> = {};
+    for (const provider of this.config.providers) {
+      const { tokens, requests } = this.limiter.usage(provider.name, now);
+      usage[provider.name] = {
+        tokensLastMinute: tokens,
+        requestsLastMinute: requests,
+        tokensPerMinute: provider.tokensPerMinute,
+        requestsPerMinute: provider.requestsPerMinute,
+      };
+    }
+    return usage;
+  }
+
   public getHealthyProviders(): ProviderConfig[] {
     return this.config.providers.filter(
       (provider) => this.stats[provider.name]?.isHealthy !== false
@@ -233,6 +319,7 @@ export class LLMLoadBalancer {
   public removeProvider(providerName: string): void {
     this.providers.delete(providerName);
     this.history.delete(providerName);
+    this.limiter.remove(providerName);
     this.config.providers = this.config.providers.filter(
       (p) => p.name !== providerName
     );

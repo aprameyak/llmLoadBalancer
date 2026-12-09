@@ -4,6 +4,7 @@ export interface LLMRequest {
   temperature?: number;
   topP?: number;
   stream?: boolean;
+  tenantId?: string;
 }
 
 export interface LLMResponse {
@@ -37,11 +38,13 @@ export interface ProviderConfig {
   weight?: number;
   timeout?: number;
   maxRetries?: number;
+  tokensPerMinute?: number;
+  requestsPerMinute?: number;
   mock?: MockOptions;
 }
 
 export interface LoadBalancerConfig {
-  strategy: 'round-robin' | 'failover' | 'weighted' | 'latency' | 'custom';
+  strategy: 'round-robin' | 'failover' | 'weighted' | 'latency' | 'token-aware' | 'custom';
   providers: ProviderConfig[];
   customStrategy?: (providers: ProviderConfig[]) => ProviderConfig;
   globalTimeout?: number;
@@ -51,6 +54,10 @@ export interface LoadBalancerConfig {
   healthWindow?: number;
   healthCooldownMs?: number;
   latencyExploration?: number;
+  tenantLimits?: {
+    requestsPerMinute?: number;
+    tokensPerMinute?: number;
+  };
 }
 
 export interface ProviderStats {
@@ -81,7 +88,7 @@ export class LLMError extends Error {
 }
 
 export class LoadBalancerError extends Error {
-  constructor(message: string, public errors: LLMError[] = []) {
+  constructor(message: string, public errors: LLMError[] = [], public retryAfterMs?: number) {
     super(message);
     this.name = 'LoadBalancerError';
   }
