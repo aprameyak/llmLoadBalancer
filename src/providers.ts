@@ -371,6 +371,31 @@ export class GroqProvider extends BaseProvider {
   }
 }
 
+export class MockProvider extends BaseProvider {
+  private calls = 0;
+
+  async makeRequest(request: LLMRequest): Promise<LLMResponse> {
+    const options = this.config.mock ?? {};
+    this.calls++;
+    options.onCall?.(request);
+    if (options.latencyMs) {
+      await new Promise((resolve) => setTimeout(resolve, options.latencyMs));
+    }
+    if (options.alwaysFail || this.calls <= (options.failFirst ?? 0)) {
+      throw new LLMError('mock failure', this.config.name, options.statusCode ?? 500);
+    }
+    const completionTokens = options.completionTokens ?? 10;
+    const promptTokens = Math.ceil(request.prompt.length / 4);
+    return {
+      content: options.response ?? `echo: ${request.prompt}`,
+      usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
+      model: this.config.model,
+      provider: this.config.name,
+      finishReason: 'stop',
+    };
+  }
+}
+
 const providerMap: Record<string, new (config: ProviderConfig) => BaseProvider> = {
   openai: OpenAIProvider,
   claude: ClaudeProvider,
@@ -381,12 +406,13 @@ const providerMap: Record<string, new (config: ProviderConfig) => BaseProvider> 
   ollama: OllamaProvider,
   together: TogetherProvider,
   groq: GroqProvider,
+  mock: MockProvider,
 };
 
 export function createProvider(config: ProviderConfig): BaseProvider {
-  const ProviderClass = providerMap[config.name.toLowerCase()];
+  const ProviderClass = providerMap[(config.type ?? config.name).toLowerCase()];
   if (!ProviderClass) {
-    throw new Error(`Unsupported provider: ${config.name}`);
+    throw new Error(`Unsupported provider: ${config.type ?? config.name}`);
   }
   return new ProviderClass(config);
 }

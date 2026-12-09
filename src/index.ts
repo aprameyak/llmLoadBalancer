@@ -117,6 +117,7 @@ export {
   OllamaProvider,
   TogetherProvider,
   GroqProvider,
+  MockProvider,
   createProvider,
 } from './providers';
 

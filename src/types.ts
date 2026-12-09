@@ -18,14 +18,26 @@ export interface LLMResponse {
   finishReason?: string;
 }
 
+export interface MockOptions {
+  latencyMs?: number;
+  failFirst?: number;
+  alwaysFail?: boolean;
+  statusCode?: number;
+  response?: string;
+  completionTokens?: number;
+  onCall?: (request: LLMRequest) => void;
+}
+
 export interface ProviderConfig {
   name: 'openai' | 'claude' | 'gemini' | 'cohere' | 'mistral' | 'perplexity' | 'ollama' | 'together' | 'groq' | string;
+  type?: string;
   apiKey: string;
   model: string;
   baseUrl?: string;
   weight?: number;
   timeout?: number;
   maxRetries?: number;
+  mock?: MockOptions;
 }
 
 export interface LoadBalancerConfig {
